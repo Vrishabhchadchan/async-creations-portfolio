@@ -14,7 +14,7 @@ const AUTOPILOT_DELAY_MS = 800;
  *  otherwise whip it off the top in a blink; this keeps every flight on screen for ~0.9s. */
 const MAX_RATE = 1.15;
 /** After a drone vanishes, the next can launch this soon. */
-const COOLDOWN_MS = 150;
+const COOLDOWN_MS = 500;
 /** Page movement only counts as the visitor scrolling if they gave an input this recently
  *  (or are already mid-scroll). Layout shifts and navigation also move the page. */
 const INPUT_WINDOW_MS = 2000;
@@ -23,30 +23,24 @@ const GESTURE_GAP_MS = 260;
 /** Full side-to-side weaves over one flight. */
 const SWAY_CYCLES = 1.15;
 
+/**
+ * Selectors for the specific sections where the drone fly-by looks best and
+ * is contextually relevant (Real Estate aerials, Portfolio showcase, Drone shoots).
+ */
+const DRONE_ZONE_SELECTOR = '[data-drone-zone="true"], #real-estate, #work, #drone-shoots';
+
 const INPUT_EVENTS = ['wheel', 'touchstart', 'touchmove', 'touchend', 'keydown', 'pointerdown', 'click'] as const;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /**
- * The studio drone, flying up the screen as the page is scrolled.
+ * The studio drone, flying up the screen across curated showcase sections.
  *
- * Any scrolling (wheel, touch, keys, scrollbar) carries it up from the
- * bottom edge; scrolling up or down both fly it upward. When it reaches the
- * top it vanishes, and scrolling again sends the next one.
- *
- * Why it behaves the way it does:
- * - Its climb is tied to how far the page moved, not to time, so it tracks
- *   the user's hand rather than playing a canned clip.
- * - Every scroll gets a drone, however fast or slow. Whenever the page is
- *   moving and no drone is in the air, one launches. The page glides on after
- *   each wheel flick, so quick repeated flicks run together into one
- *   continuous scroll; waiting for it to go still (as an earlier version did)
- *   meant fast scrolling only ever sent a single drone.
- * - A flight ends at the top. If scrolling stops partway, the drone finishes
- *   the climb itself, otherwise it would hover over the content indefinitely.
- * - Navigation and layout shifts also move the page, so movement is only
- *   counted when it follows an actual input from the visitor.
+ * Instead of launching on every single scroll across the entire website,
+ * the drone only takes flight when the visitor is viewing designated highlight
+ * sections (such as Real Estate aerials and Portfolio work). Within an active section,
+ * it flies once gracefully rather than spamming on every scroll flick.
  *
  * Decorative and inert: never takes the pointer, hidden from assistive tech,
  * and not rendered at all for visitors who ask for reduced motion.
@@ -156,6 +150,37 @@ export default function ScrollDrone() {
       autopilot = gsap.to(flight, { progress: 1, duration: 0.7 + left * 1.5, ease: 'power1.in' });
     };
 
+    const flownZones = new Set<Element>();
+
+    const updateFlownZones = () => {
+      const vh = window.innerHeight;
+      flownZones.forEach((zone) => {
+        if (!document.body.contains(zone)) {
+          flownZones.delete(zone);
+          return;
+        }
+        const rect = zone.getBoundingClientRect();
+        // Reset when user has scrolled completely away from this zone by at least 200px
+        if (rect.bottom < -200 || rect.top > vh + 200) {
+          flownZones.delete(zone);
+        }
+      });
+    };
+
+    const findActiveDroneZone = (): Element | null => {
+      const zones = document.querySelectorAll(DRONE_ZONE_SELECTOR);
+      const vh = window.innerHeight;
+      for (let i = 0; i < zones.length; i++) {
+        const zone = zones[i];
+        const rect = zone.getBoundingClientRect();
+        // The zone is in a prime viewing window on screen
+        if (rect.top < vh * 0.85 && rect.bottom > vh * 0.15) {
+          return zone;
+        }
+      }
+      return null;
+    };
+
     const markInput = () => {
       lastInput = performance.now();
     };
@@ -167,6 +192,8 @@ export default function ScrollDrone() {
       lastY = y;
       if (!dy || now < ignoreUntil) return;
 
+      updateFlownZones();
+
       // Something other than the visitor moved the page (navigation, a layout shift).
       if (!gestureActive && now - lastInput > INPUT_WINDOW_MS) return;
 
@@ -176,8 +203,14 @@ export default function ScrollDrone() {
         gestureActive = false;
       }, GESTURE_GAP_MS);
 
+      const zone = findActiveDroneZone();
+
       if (!visible) {
+        // Only launch if we are within a designated section and it hasn't flown yet on this visit
+        if (!zone || flownZones.has(zone)) return;
         if (now < cooldownUntil) return;
+
+        flownZones.add(zone);
         flight.progress = 0;
         shown = 0;
         speed = 0;
@@ -188,11 +221,13 @@ export default function ScrollDrone() {
         autopilot = null;
       }
 
-      const travel = Math.max(FLIGHT_MIN_PX, window.innerHeight * FLIGHT_SCREENS);
-      flight.progress = Math.min(1, flight.progress + dy / travel);
+      if (visible) {
+        const travel = Math.max(FLIGHT_MIN_PX, window.innerHeight * FLIGHT_SCREENS);
+        flight.progress = Math.min(1, flight.progress + dy / travel);
 
-      window.clearTimeout(autoTimer);
-      autoTimer = window.setTimeout(engageAutopilot, AUTOPILOT_DELAY_MS);
+        window.clearTimeout(autoTimer);
+        autoTimer = window.setTimeout(engageAutopilot, AUTOPILOT_DELAY_MS);
+      }
     };
 
     const tick = (_time: number, deltaMs: number) => {
@@ -239,6 +274,7 @@ export default function ScrollDrone() {
       window.clearTimeout(autoTimer);
       window.clearTimeout(gapTimer);
       hide();
+      flownZones.clear();
       flight.progress = 0;
       shown = 0;
       speed = 0;
